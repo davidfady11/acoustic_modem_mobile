@@ -3,42 +3,37 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Mobile Acoustic BFSK Receiver</title>
+<title>Acoustic OOK / ASK Air-Modem</title>
 <style>
   * { box-sizing: border-box; }
   body {
     background: #070b14; color: #e2e8f0; font-family: 'Segoe UI', system-ui, sans-serif;
     margin: 0; padding: 14px; display: flex; flex-direction: column; align-items: center;
   }
-  h1 { margin: 0 0 4px; font-size: 1.25rem; color: #38bdf8; text-align: center; }
-  .sub { color: #94a3b8; font-size: 0.8rem; margin-bottom: 14px; text-align: center; }
+  h1 { margin: 0 0 4px; font-size: 1.22rem; color: #38bdf8; text-align: center; }
+  .sub { color: #94a3b8; font-size: 0.78rem; margin-bottom: 14px; text-align: center; }
   .toolbar { display: flex; gap: 8px; width: 100%; max-width: 500px; margin-bottom: 14px; }
   button {
-    flex: 1; background: #0284c7; color: #fff; border: none; padding: 12px 14px;
+    flex: 1; background: #0284c7; color: #fff; border: none; padding: 12px;
     border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 0.95rem;
   }
-  button.alt { flex: 0.45; background: #1e293b; border: 1px solid #334155; font-weight: 600; }
+  button.alt { flex: 0.4; background: #1e293b; border: 1px solid #334155; font-weight: 600; }
   .container { width: 100%; max-width: 500px; display: flex; flex-direction: column; gap: 12px; }
   .box { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; }
-  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .stat { background: #1e293b; padding: 10px; border-radius: 8px; border-left: 3px solid #38bdf8; }
-  .stat .k { font-size: 0.7rem; color: #94a3b8; text-transform: uppercase; }
-  .stat .v { font-size: 1.1rem; font-weight: 700; margin-top: 2px; }
+  .metrics { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .stat { background: #1e293b; padding: 9px; border-radius: 8px; border-left: 3px solid #38bdf8; }
+  .stat .k { font-size: 0.66rem; color: #94a3b8; text-transform: uppercase; }
+  .stat .v { font-size: 0.98rem; font-weight: 700; margin-top: 2px; }
   canvas {
-    width: 100%; height: 160px; background: #030712; border-radius: 8px;
+    width: 100%; height: 145px; background: #030712; border-radius: 8px;
     border: 1px solid #1e293b; display: block;
   }
-  .bars { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
-  .bar-wrap { background: #030712; padding: 8px; border-radius: 8px; border: 1px solid #1e293b; }
-  .bar-lbl { font-size: 0.75rem; font-family: monospace; margin-bottom: 4px; display: flex; justify-content: space-between; }
-  .bar-bg { height: 8px; background: #1e293b; border-radius: 4px; overflow: hidden; }
-  .bar-fill { height: 100%; width: 0%; transition: width 0.05s linear; }
   .bitstream {
     font-family: monospace; background: #030712; padding: 8px; border-radius: 8px;
     color: #22c55e; font-size: 0.8rem; word-break: break-all; min-height: 32px; margin-top: 8px;
   }
   .log {
-    height: 190px; overflow-y: auto; background: #030712; border-radius: 8px;
+    height: 185px; overflow-y: auto; background: #030712; border-radius: 8px;
     padding: 10px; font-family: monospace; font-size: 0.88rem; border: 1px solid #1e293b;
   }
   .msg-ok { color: #4ade80; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #111827; }
@@ -46,8 +41,8 @@
 </style>
 </head>
 <body>
-  <h1>📱 Acoustic Air-Modem Receiver</h1>
-  <div class="sub">Mobile Mic DSP • BFSK (1400 Hz / 2200 Hz)</div>
+  <h1>📡 Acoustic OOK / ASK Receiver</h1>
+  <div class="sub">Active Buzzer Carrier • Manchester Line Coding • Auto-Sync</div>
 
   <div class="toolbar">
     <button id="startBtn">🎙️ Start Listening</button>
@@ -57,54 +52,48 @@
   <div class="container">
     <div class="metrics">
       <div class="stat">
-        <div class="k">Decoder State</div>
+        <div class="k">State</div>
         <div class="v" id="stateVal" style="color:#fbbf24;">IDLE</div>
       </div>
       <div class="stat">
-        <div class="k">Acoustic SNR</div>
+        <div class="k">Carrier fc</div>
+        <div class="v" id="freqVal">-- Hz</div>
+      </div>
+      <div class="stat">
+        <div class="k">SNR</div>
         <div class="v" id="snrVal">-- dB</div>
       </div>
     </div>
 
     <div class="box">
-      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:6px;">Decoded Messages (Over Air):</div>
+      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:6px;">Decoded Air Messages:</div>
       <div class="log" id="logBox"></div>
     </div>
 
     <div class="box">
-      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:6px;">Live FFT Frequency Spectrum:</div>
-      <canvas id="specCanvas" width="460" height="160"></canvas>
-
-      <div class="bars">
-        <div class="bar-wrap">
-          <div class="bar-lbl" style="color:#facc15;"><span>1400 Hz (0)</span><span id="e0Txt">0</span></div>
-          <div class="bar-bg"><div id="bar0" class="bar-fill" style="background:#facc15;"></div></div>
-        </div>
-        <div class="bar-wrap">
-          <div class="bar-lbl" style="color:#38bdf8;"><span>2200 Hz (1)</span><span id="e1Txt">0</span></div>
-          <div class="bar-bg"><div id="bar1" class="bar-fill" style="background:#38bdf8;"></div></div>
-        </div>
-      </div>
-
-      <div class="bitstream" id="bitsBox">Waiting for acoustic signal...</div>
+      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:6px;">Live OOK Demodulated Envelope (ASK Carrier):</div>
+      <canvas id="envCanvas" width="460" height="145"></canvas>
+      <div class="bitstream" id="bitsBox">Waiting for buzzer carrier...</div>
     </div>
   </div>
 
 <script>
-  const F0 = 1400, F1 = 2200, BIT_MS = 60;
+  const CHIP_MS = 65;
   let audioCtx, analyser, freqData;
-  let noiseFloor = 35;
+  let noiseFloor = 30;
+  let threshold = 65;
+  let lockedFreq = 0;
 
   let rxState = 'IDLE';
+  let stateTime = 0;
+  let peakCalib = 0;
   let nextSampleTime = 0;
-  let shiftReg = 0;
-  let bitBuffer = [];
-  let expectedLen = 0;
+  let chipBuffer = [];
   let recentBits = '';
-  let lastActiveTime = 0;
+  let envHistory = new Array(120).fill(0);
 
-  const specCanvas = document.getElementById('specCanvas');
-  const ctx = specCanvas.getContext('2d');
+  const canvas = document.getElementById('envCanvas');
+  const ctx = canvas.getContext('2d');
 
   document.getElementById('clearBtn').onclick = () => {
     document.getElementById('logBox').innerHTML = '';
@@ -112,151 +101,190 @@
     document.getElementById('bitsBox').textContent = 'Cleared.';
   };
 
+  function setState(st, color) {
+    rxState = st;
+    const el = document.getElementById('stateVal');
+    el.textContent = st;
+    el.style.color = color;
+  }
+
   function logMsg(text, valid, snr) {
     const log = document.getElementById('logBox');
     const div = document.createElement('div');
     div.className = valid ? 'msg-ok' : 'msg-err';
-    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    div.textContent = `[${time}] ${valid ? '✅' : '❌'} "${text}" (${snr} dB)`;
+    const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    div.textContent = `[${t}] ${valid ? '✅' : '❌'} "${text}" (${snr} dB)`;
     log.prepend(div);
   }
 
-  function getBandEnergy(targetFreq) {
+  // قياس أعلى طاقة في نطاق ترددات الـ Active Buzzer (1700Hz - 3600Hz)
+  function getBuzzerBandPeak() {
     const nyquist = audioCtx.sampleRate / 2;
     const binSize = nyquist / analyser.frequencyBinCount;
-    const centerBin = Math.round(targetFreq / binSize);
+    const minBin = Math.floor(1700 / binSize);
+    const maxBin = Math.min(analyser.frequencyBinCount - 1, Math.ceil(3600 / binSize));
+
     let maxVal = 0;
-    for (let b = centerBin - 2; b <= centerBin + 2; b++) {
-      if (freqData[b] > maxVal) maxVal = freqData[b];
+    let maxIdx = minBin;
+    for (let i = minBin; i <= maxBin; i++) {
+      if (freqData[i] > maxVal) {
+        maxVal = freqData[i];
+        maxIdx = i;
+      }
     }
-    return maxVal;
+    return { energy: maxVal, freq: Math.round(maxIdx * binSize) };
   }
 
-  function bitsToByte(arr, offset) {
+  function decodeManchesterByte(chips, byteIdx) {
     let val = 0;
-    for (let i = 0; i < 8; i++) val = (val << 1) | arr[offset + i];
+    const start = byteIdx * 16;
+    for (let b = 0; b < 8; b++) {
+      const c0 = chips[start + b * 2];
+      const c1 = chips[start + b * 2 + 1];
+      const bit = (c0 === 1 && c1 === 0) ? 1 : 0;
+      val = (val << 1) | bit;
+    }
     return val;
   }
 
-  function processDemodulator() {
+  function processOOK() {
     analyser.getByteFrequencyData(freqData);
-    const e0 = getBandEnergy(F0);
-    const e1 = getBandEnergy(F1);
-
-    document.getElementById('e0Txt').textContent = e0;
-    document.getElementById('e1Txt').textContent = e1;
-    document.getElementById('bar0').style.width = `${(e0 / 255) * 100}%`;
-    document.getElementById('bar1').style.width = `${(e1 / 255) * 100}%`;
-
-    const peak = Math.max(e0, e1);
+    const { energy, freq } = getBuzzerBandPeak();
     const now = performance.now();
 
-    if (rxState === 'IDLE' && peak < noiseFloor + 15) {
-      noiseFloor = noiseFloor * 0.96 + peak * 0.04;
-    }
-
-    const snrDb = Math.max(0, Math.round((peak - noiseFloor) * 0.45));
-    document.getElementById('snrVal').textContent = `${snrDb} dB`;
-
-    const signalPresent = peak > (noiseFloor + 20);
-    if (signalPresent) lastActiveTime = now;
-
-    if (rxState !== 'IDLE' && (now - lastActiveTime > 260)) {
-      rxState = 'IDLE';
-      shiftReg = 0;
-      bitBuffer = [];
-      document.getElementById('stateVal').textContent = 'IDLE';
-      document.getElementById('stateVal').style.color = '#fbbf24';
-    }
+    envHistory.push(energy);
+    envHistory.shift();
 
     if (rxState === 'IDLE') {
-      if (signalPresent) {
-        rxState = 'SYNCING';
-        shiftReg = 0;
-        recentBits = '';
-        nextSampleTime = now + (BIT_MS * 0.5);
-        document.getElementById('stateVal').textContent = 'SYNCING';
-        document.getElementById('stateVal').style.color = '#38bdf8';
+      if (energy < noiseFloor + 18) {
+        noiseFloor = noiseFloor * 0.96 + energy * 0.04;
+      }
+      const snr = Math.max(0, Math.round((energy - noiseFloor) * 0.45));
+      document.getElementById('snrVal').textContent = `${snr} dB`;
+
+      if (energy > noiseFloor + 30) {
+        peakCalib = energy;
+        lockedFreq = freq;
+        stateTime = now;
+        setState('LOCKING', '#38bdf8');
       }
       return;
     }
 
-    if (now >= nextSampleTime) {
-      nextSampleTime += BIT_MS;
-      const bit = (e1 > e0) ? 1 : 0;
-      recentBits = (recentBits + bit).slice(-40);
-      document.getElementById('bitsBox').textContent = recentBits;
+    if (rxState === 'LOCKING') {
+      if (energy > peakCalib) {
+        peakCalib = energy;
+        lockedFreq = freq;
+      }
+      document.getElementById('freqVal').textContent = `${lockedFreq} Hz`;
+      if (now - stateTime >= 240) {
+        threshold = noiseFloor + (peakCalib - noiseFloor) * 0.45;
+        stateTime = now;
+        setState('GUARD', '#a855f7');
+      }
+      return;
+    }
 
-      if (rxState === 'SYNCING') {
-        shiftReg = ((shiftReg << 1) | bit) & 0xFF;
-        if (shiftReg === 0x7E) {
-          rxState = 'LEN';
-          bitBuffer = [];
-          document.getElementById('stateVal').textContent = 'RECEIVING';
-          document.getElementById('stateVal').style.color = '#4ade80';
+    if (rxState === 'GUARD') {
+      if (energy < threshold) {
+        stateTime = now;
+        setState('SYNC', '#38bdf8');
+      } else if (now - stateTime > 500) {
+        setState('IDLE', '#fbbf24');
+      }
+      return;
+    }
+
+    if (rxState === 'SYNC') {
+      if (energy >= threshold) {
+        // بداية أول Chip في بايت المزامنة 0xA5
+        chipBuffer = [];
+        recentBits = '';
+        nextSampleTime = now + (CHIP_MS * 0.5);
+        setState('RX DATA', '#4ade80');
+      } else if (now - stateTime > 450) {
+        setState('IDLE', '#fbbf24');
+      }
+      return;
+    }
+
+    if (rxState === 'RX DATA') {
+      if (now >= nextSampleTime) {
+        nextSampleTime += CHIP_MS;
+        const chip = (energy >= threshold) ? 1 : 0;
+        chipBuffer.push(chip);
+
+        if (chipBuffer.length % 2 === 0) {
+          const c0 = chipBuffer[chipBuffer.length - 2];
+          const c1 = chipBuffer[chipBuffer.length - 1];
+          const bitChar = (c0 === 1 && c1 === 0) ? '1' : ((c0 === 0 && c1 === 1) ? '0' : '?');
+          recentBits = (recentBits + bitChar).slice(-36);
+          document.getElementById('bitsBox').textContent = recentBits;
         }
-      } else if (rxState === 'LEN') {
-        bitBuffer.push(bit);
-        if (bitBuffer.length === 8) {
-          expectedLen = bitsToByte(bitBuffer, 0);
-          bitBuffer = [];
-          if (expectedLen > 0 && expectedLen <= 60) {
-            rxState = 'PAYLOAD';
-          } else {
-            rxState = 'IDLE';
+
+        // التحقق من بايت المزامنة 0xA5 بعد 16 Chip
+        if (chipBuffer.length === 16) {
+          const syncByte = decodeManchesterByte(chipBuffer, 0);
+          if (syncByte !== 0xA5) {
+            setState('IDLE', '#fbbf24');
+            return;
           }
         }
-      } else if (rxState === 'PAYLOAD') {
-        bitBuffer.push(bit);
-        if (bitBuffer.length === (expectedLen + 1) * 8) {
-          let decoded = '';
-          let calcXor = expectedLen;
-          for (let i = 0; i < expectedLen; i++) {
-            const ch = bitsToByte(bitBuffer, i * 8);
-            calcXor ^= ch;
-            decoded += (ch >= 32 && ch <= 126) ? String.fromCharCode(ch) : '?';
-          }
-          const rxXor = bitsToByte(bitBuffer, expectedLen * 8);
-          logMsg(decoded, calcXor === rxXor, snrDb);
 
-          rxState = 'IDLE';
-          shiftReg = 0;
-          bitBuffer = [];
-          document.getElementById('stateVal').textContent = 'IDLE';
-          document.getElementById('stateVal').style.color = '#fbbf24';
+        // قراءة طول الرسالة بعد 32 Chip
+        if (chipBuffer.length === 32) {
+          const len = decodeManchesterByte(chipBuffer, 1);
+          if (len === 0 || len > 40) {
+            setState('IDLE', '#fbbf24');
+            return;
+          }
+        }
+
+        // اكتمال الفريم بالكامل
+        if (chipBuffer.length >= 32) {
+          const len = decodeManchesterByte(chipBuffer, 1);
+          const totalChips = (3 + len) * 16;
+          if (chipBuffer.length === totalChips) {
+            let msg = '';
+            let calcXor = len;
+            for (let i = 0; i < len; i++) {
+              const ch = decodeManchesterByte(chipBuffer, 2 + i);
+              calcXor ^= ch;
+              msg += (ch >= 32 && ch <= 126) ? String.fromCharCode(ch) : '?';
+            }
+            const rxXor = decodeManchesterByte(chipBuffer, 2 + len);
+            const snr = Math.max(0, Math.round((peakCalib - noiseFloor) * 0.45));
+            document.getElementById('snrVal').textContent = `${snr} dB`;
+            logMsg(msg, calcXor === rxXor, snr);
+            setState('IDLE', '#fbbf24');
+          }
         }
       }
     }
   }
 
-  function drawSpectrum() {
-    requestAnimationFrame(drawSpectrum);
+  function drawEnvelope() {
+    requestAnimationFrame(drawEnvelope);
     if (!analyser) return;
-    processDemodulator();
+    processOOK();
 
     ctx.fillStyle = '#030712';
-    ctx.fillRect(0, 0, specCanvas.width, specCanvas.height);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const nyquist = audioCtx.sampleRate / 2;
-    const maxDisplayFreq = 3500;
-    const maxBin = Math.floor((maxDisplayFreq / nyquist) * analyser.frequencyBinCount);
-
-    const x0 = (F0 / maxDisplayFreq) * specCanvas.width;
-    const x1 = (F1 / maxDisplayFreq) * specCanvas.width;
-
-    ctx.strokeStyle = 'rgba(250, 204, 21, 0.35)';
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath(); ctx.moveTo(x0, 0); ctx.lineTo(x0, specCanvas.height); ctx.stroke();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-    ctx.beginPath(); ctx.moveTo(x1, 0); ctx.lineTo(x1, specCanvas.height); ctx.stroke();
+    // رسم خط الـ Decision Threshold
+    const thY = canvas.height - (threshold / 255) * (canvas.height - 15);
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.5)';
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath(); ctx.moveTo(0, thY); ctx.lineTo(canvas.width, thY); ctx.stroke();
     ctx.setLineDash([]);
 
-    ctx.strokeStyle = '#22c55e';
-    ctx.lineWidth = 2;
+    // رسم موجة الـ OOK Envelope الحية
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    for (let i = 0; i < maxBin; i++) {
-      const x = (i / maxBin) * specCanvas.width;
-      const y = specCanvas.height - (freqData[i] / 255) * (specCanvas.height - 15);
+    for (let i = 0; i < envHistory.length; i++) {
+      const x = (i / (envHistory.length - 1)) * canvas.width;
+      const y = canvas.height - (envHistory[i] / 255) * (canvas.height - 15);
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -272,16 +300,16 @@
 
       const src = audioCtx.createMediaStreamSource(stream);
       analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.2;
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.1;
       src.connect(analyser);
       freqData = new Uint8Array(analyser.frequencyBinCount);
 
       document.getElementById('startBtn').textContent = '✅ Listening Live...';
       document.getElementById('startBtn').style.background = '#15803d';
-      drawSpectrum();
+      drawEnvelope();
     } catch (e) {
-      alert('Mic blocked! Open via HTTPS (Netlify Drop / GitHub Pages): ' + e.message);
+      alert('Mic error: ' + e.message);
     }
   };
 </script>
