@@ -24,7 +24,7 @@
   .stat .k { font-size: 0.65rem; color: #94a3b8; text-transform: uppercase; }
   .stat .v { font-size: 0.92rem; font-weight: 700; margin-top: 2px; }
   .cam-wrap {
-    position: relative; width: 100%; height: 190px; background: #030712;
+    position: relative; width: 100%; height: 185px; background: #030712;
     border-radius: 12px; overflow: hidden; border: 1px solid #1e293b;
   }
   video { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -48,7 +48,7 @@
     color: #22c55e; font-size: 0.78rem; word-break: break-all; min-height: 28px; margin-top: 6px;
   }
   .log {
-    height: 145px; overflow-y: auto; background: #030712; border-radius: 8px;
+    height: 150px; overflow-y: auto; background: #030712; border-radius: 8px;
     padding: 9px; font-family: monospace; font-size: 0.86rem; border: 1px solid #1e293b;
   }
   .msg-ok { color: #4ade80; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid #111827; }
@@ -57,7 +57,7 @@
 </head>
 <body>
   <h1>💡 Li-Fi Optical Camera Receiver</h1>
-  <div class="sub">AC-Coupled Adaptive Slicer • Manchester Edge-Sync • Noise-Immune</div>
+  <div class="sub">Matched-Window Timestamp Decoder • Manchester Line Coding</div>
 
   <div class="toolbar">
     <button id="startBtn">📷 Start Optical Camera</button>
@@ -71,11 +71,11 @@
         <div class="v" id="stateVal" style="color:#fbbf24;">IDLE</div>
       </div>
       <div class="stat">
-        <div class="k">Sig / Thr</div>
+        <div class="k">Sig / Mid</div>
         <div class="v" id="lumVal">0 / 0</div>
       </div>
       <div class="stat">
-        <div class="k">Contrast SNR</div>
+        <div class="k">Optical SNR</div>
         <div class="v" id="snrVal">-- dB</div>
       </div>
     </div>
@@ -83,7 +83,7 @@
     <div class="cam-wrap">
       <video id="video" playsinline autoplay muted></video>
       <div class="reticle" id="reticle"></div>
-      <div class="reticle-lbl">Put the blinking LED inside the green square</div>
+      <div class="reticle-lbl">Keep the blinking LED inside the green square</div>
     </div>
 
     <div class="box">
@@ -92,7 +92,7 @@
     </div>
 
     <div class="box">
-      <div style="font-size:0.75rem; color:#94a3b8; margin-bottom:5px;">Live Optical OOK Waveform (Auto-Centered):</div>
+      <div style="font-size:0.75rem; color:#94a3b8; margin-bottom:5px;">Live Optical OOK Waveform:</div>
       <canvas id="waveCanvas" width="460" height="115"></canvas>
       <div class="bitstream" id="bitsBox">Waiting for optical pulses...</div>
     </div>
@@ -100,6 +100,7 @@
 
 <script>
   const CHIP_MS = 115;
+  const BIT_MS = CHIP_MS * 2; // 230ms per Manchester bit
   const video = document.getElementById('video');
   const waveCanvas = document.getElementById('waveCanvas');
   const wctx = waveCanvas.getContext('2d');
@@ -111,44 +112,29 @@
   const pctx = procCanvas.getContext('2d', { willReadFrequently: true });
 
   let running = false;
-  let idleBaseline = 150;
-  let idleInitialized = false;
-  let highCalib = 255;
-  let lowCalib = 200;
-  let threshold = 220;
-
-  let rxState = 'IDLE';
-  let stateTime = 0;
-
-  // متغيرات Manchester Edge-Sync
-  let bitStart = 0;
-  let sum0 = 0, cnt0 = 0;
-  let sum1 = 0, cnt1 = 0;
-  let edgeSynced = false;
-  let prevAbove = false;
-  let bitBuffer = [];
-  let recentBits = '';
+  let samples = [];       // [{ t, v }]
   let sigHistory = new Array(130).fill(0);
+  let currentMid = 245;
+
+  // قائمة محاولات فك التشفير المتزامنة مع حواف الصعود
+  let candidates = [];    // [{ t0, locked, expectedLen, lastDecodedBits }]
+  let lockedFrame = null; // الفريم المؤكد بعد التقاط 0xA5
+  let prevLowStart = null;
+  let wasAbove = false;
 
   document.getElementById('clearBtn').onclick = () => {
     document.getElementById('logBox').innerHTML = '';
-    recentBits = '';
+    candidates = [];
+    lockedFrame = null;
     document.getElementById('bitsBox').textContent = 'Cleared.';
+    setState('IDLE', '#fbbf24');
   };
 
-  function setState(st, color, now = performance.now()) {
-    rxState = st;
-    stateTime = now;
+  function setState(st, color) {
     const el = document.getElementById('stateVal');
     el.textContent = st;
     el.style.color = color;
-    reticle.style.borderColor = (st === 'RX DATA') ? '#38bdf8' : '#22c55e';
-  }
-
-  function resetToIdle(currentSig, now) {
-    idleBaseline = currentSig;
-    idleInitialized = true;
-    setState('IDLE', '#fbbf24', now);
+    reticle.style.borderColor = st.startsWith('RX') ? '#38bdf8' : '#22c55e';
   }
 
   function logMsg(text, valid, snr) {
@@ -160,7 +146,6 @@
     log.prepend(div);
   }
 
-  // قياس ألمع 10 بكسلات داخل مربع التصويب
   function measureHotspotPeak() {
     pctx.drawImage(video, 0, 0, procCanvas.width, procCanvas.height);
     const boxSize = 36;
@@ -170,8 +155,7 @@
 
     const vals = [];
     for (let i = 0; i < imgData.length; i += 4) {
-      const peakChannel = Math.max(imgData[i], imgData[i + 1], imgData[i + 2]);
-      vals.push(peakChannel);
+      vals.push(Math.max(imgData[i], imgData[i + 1], imgData[i + 2]));
     }
     vals.sort((a, b) => b - a);
     let sum = 0;
@@ -179,10 +163,51 @@
     return sum / 10;
   }
 
-  function bitsToByte(arr, bitOffset) {
+  // حساب متوسط الإشارة بدقة خلال فترة زمنية [tStart, tEnd]
+  function getWindowMean(tStart, tEnd) {
+    let sum = 0, cnt = 0;
+    let before = null, after = null;
+
+    for (let i = samples.length - 1; i >= 0; i--) {
+      const s = samples[i];
+      if (s.t >= tStart && s.t < tEnd) {
+        sum += s.v;
+        cnt++;
+      } else if (s.t < tStart) {
+        before = s;
+        break;
+      } else if (s.t >= tEnd) {
+        after = s;
+      }
+    }
+
+    if (cnt > 0) return sum / cnt;
+    if (before && after) {
+      const tMid = (tStart + tEnd) * 0.5;
+      const ratio = (tMid - before.t) / Math.max(1, after.t - before.t);
+      return before.v + ratio * (after.v - before.v);
+    }
+    return before ? before.v : (after ? after.v : currentMid);
+  }
+
+  function decodeBitAt(t0, bitIdx) {
+    const bStart = t0 + bitIdx * BIT_MS;
+    const m0 = getWindowMean(bStart + CHIP_MS * 0.08, bStart + CHIP_MS * 0.92);
+    const m1 = getWindowMean(bStart + CHIP_MS * 1.08, bStart + CHIP_MS * 1.92);
+    return { bit: (m0 >= m1) ? 1 : 0, swing: Math.abs(m0 - m1) };
+  }
+
+  function decodeByteAt(t0, byteIdx) {
     let val = 0;
-    for (let i = 0; i < 8; i++) val = (val << 1) | arr[bitOffset + i];
-    return val;
+    let minSwing = 999;
+    let bitsStr = '';
+    for (let i = 0; i < 8; i++) {
+      const res = decodeBitAt(t0, byteIdx * 8 + i);
+      val = (val << 1) | res.bit;
+      bitsStr += res.bit;
+      if (res.swing < minSwing) minSwing = res.swing;
+    }
+    return { val, minSwing, bitsStr };
   }
 
   function processOpticalFrame() {
@@ -190,163 +215,136 @@
     const sig = measureHotspotPeak();
     const now = performance.now();
 
-    if (!idleInitialized) {
-      idleBaseline = sig;
-      idleInitialized = true;
+    samples.push({ t: now, v: sig });
+    while (samples.length > 0 && (now - samples[0].t) > 45000) {
+      samples.shift();
     }
 
-    document.getElementById('lumVal').textContent = `${Math.round(sig)} / ${Math.round(threshold)}`;
     sigHistory.push(sig);
     sigHistory.shift();
 
-    // 1. حالة الانتظار: تتبع سطوع الخلفية واكتشاف نبضة البداية
-    if (rxState === 'IDLE') {
-      idleBaseline = idleBaseline * 0.88 + sig * 0.12;
-      threshold = Math.min(250, idleBaseline + 12);
-      document.getElementById('snrVal').textContent = `0 dB`;
-
-      if (sig > idleBaseline + 12) {
-        highCalib = sig;
-        setState('CALIBRATE', '#38bdf8', now);
-      }
-      return;
+    // حساب المدى الديناميكي خلال آخر 2.2 ثانية
+    let minV = 255, maxV = 0;
+    for (let i = samples.length - 1; i >= 0; i--) {
+      if (now - samples[i].t > 2200) break;
+      if (samples[i].v < minV) minV = samples[i].v;
+      if (samples[i].v > maxV) maxV = samples[i].v;
     }
 
-    // 2. قياس قمة سطوع الليد وهو منور خلال أول 220ms
-    if (rxState === 'CALIBRATE') {
-      if (sig > highCalib) highCalib = sig;
-      if (now - stateTime >= 220) {
-        setState('WAIT DARK', '#a855f7', now);
+    const contrast = Math.max(0, maxV - minV);
+    currentMid = (maxV + minV) / 2;
+
+    document.getElementById('lumVal').textContent = `${Math.round(sig)} / ${Math.round(currentMid)}`;
+    const snr = contrast >= 5 ? Math.round(20 * Math.log10(contrast / 2.2)) : 0;
+    document.getElementById('snrVal').textContent = `${snr} dB`;
+
+    // إذا كان هناك تباين واضح (نبضات ليد حقيقية)
+    if (contrast >= 6) {
+      const isAbove = sig >= currentMid;
+
+      if (!isAbove) {
+        if (prevLowStart === null) prevLowStart = now;
+      } else {
+        // اكتشاف حافة صعود (LOW -> HIGH) بعد فترة إظلام >= 170ms (فترة الـ Guard)
+        if (!wasAbove && prevLowStart !== null) {
+          const darkDur = now - prevLowStart;
+          if (darkDur >= 170 && !lockedFrame) {
+            const prevSample = samples.length >= 2 ? samples[samples.length - 2] : { t: now - 16 };
+            const edgeTime = (prevSample.t + now) * 0.5;
+            candidates.push({ t0: edgeTime });
+            if (candidates.length > 6) candidates.shift();
+            setState('SYNCING...', '#38bdf8');
+          }
+        }
+        prevLowStart = null;
       }
-      return;
+      wasAbove = isAbove;
+    } else {
+      prevLowStart = null;
+      wasAbove = false;
+      if (!lockedFrame && candidates.length === 0) {
+        setState('IDLE', '#fbbf24');
+      }
     }
 
-    // 3. انتظار انطفاء الليد لدخول فترة الـ Dark Guard
-    if (rxState === 'WAIT DARK') {
-      if (sig > highCalib) highCalib = sig;
-      if (sig < highCalib - 8) {
-        lowCalib = sig;
-        threshold = (highCalib + lowCalib) / 2;
-        setState('GUARD', '#a855f7', now);
-      } else if (now - stateTime > 500) {
-        resetToIdle(sig, now);
+    // 1. فحص المرشحين لاكتشاف بايت المزامنة 0xA5 بعد مرور 8 بتات (1.84 ثانية)
+    if (!lockedFrame) {
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        const c = candidates[i];
+        const age = now - c.t0;
+        if (age >= 8 * BIT_MS + 40) {
+          // تجربة إزاحات زمنية دقيقة لتعويض توقيت فريم الكاميرا
+          const offsets = [0, -14, 14, -28, 28];
+          let matchedT0 = null;
+          let syncBits = '';
+
+          for (const dt of offsets) {
+            const b0 = decodeByteAt(c.t0 + dt, 0);
+            if (b0.val === 0xA5 && b0.minSwing >= 3.5) {
+              matchedT0 = c.t0 + dt;
+              syncBits = b0.bitsStr;
+              break;
+            }
+          }
+
+          if (matchedT0 !== null) {
+            lockedFrame = { t0: matchedT0, len: null, shownBytes: 1 };
+            candidates = [];
+            document.getElementById('bitsBox').textContent = syncBits;
+            setState('RX HEADER', '#4ade80');
+            break;
+          } else {
+            candidates.splice(i, 1);
+            if (candidates.length === 0) setState('IDLE', '#fbbf24');
+          }
+        }
       }
-      return;
     }
 
-    // 4. قياس أدنى سطوع للبريدبورد والليد مطفي خلال الـ Guard (280ms)
-    if (rxState === 'GUARD') {
-      if (sig < lowCalib) {
-        lowCalib = sig;
-        threshold = (highCalib + lowCalib) / 2;
-      }
-      // بمجرد ما الليد ينور تاني بعد 140ms من الضلمة، نبدأ قراءة الداتا فوراً
-      if ((now - stateTime >= 140) && (sig >= threshold)) {
-        bitStart = now;
-        sum0 = 0; cnt0 = 0;
-        sum1 = 0; cnt1 = 0;
-        edgeSynced = false;
-        prevAbove = true;
-        bitBuffer = [];
-        recentBits = '';
-        setState('RX DATA', '#4ade80', now);
-      } else if (now - stateTime > 650) {
-        resetToIdle(sig, now);
-      }
-      return;
-    }
+    // 2. قراءة باقي الفريم المؤكد لحظة بلحظة
+    if (lockedFrame) {
+      const elapsed = now - lockedFrame.t0;
 
-    // 5. استقبال وفك تشفير بتات Manchester
-    if (rxState === 'RX DATA') {
-      const currAbove = (sig >= threshold);
-      const elapsed = now - bitStart;
-
-      // تجميع النصف الأول للبت
-      if (elapsed >= CHIP_MS * 0.12 && elapsed <= CHIP_MS * 0.88) {
-        sum0 += sig;
-        cnt0++;
-      }
-
-      // مزامنة الساعة مع حافة المنتصف (Manchester Edge Sync)
-      if (!edgeSynced && currAbove !== prevAbove && elapsed >= CHIP_MS * 0.55 && elapsed <= CHIP_MS * 1.45) {
-        bitStart = now - CHIP_MS;
-        edgeSynced = true;
-      }
-      prevAbove = currAbove;
-
-      // تجميع النصف الثاني للبت
-      if (elapsed >= CHIP_MS * 1.12 && elapsed <= CHIP_MS * 1.88) {
-        sum1 += sig;
-        cnt1++;
-      }
-
-      // اتخاذ القرار وتحديث العتبة ديناميكياً عند اكتمال زمن البت
-      if (elapsed >= CHIP_MS * 1.88) {
-        const avg0 = cnt0 > 0 ? (sum0 / cnt0) : sig;
-        const avg1 = cnt1 > 0 ? (sum1 / cnt1) : sig;
-
-        const bitHigh = Math.max(avg0, avg1);
-        const bitLow = Math.min(avg0, avg1);
-
-        // لو الفرق بين النصين اختفى تماماً (الرسالة خلصت أو الشعاع اتقطع)
-        if ((bitHigh - bitLow) < 5) {
-          resetToIdle(sig, now);
+      // قراءة بايت الطول بعد 16 بت
+      if (lockedFrame.len === null && elapsed >= 16 * BIT_MS + 40) {
+        const b1 = decodeByteAt(lockedFrame.t0, 1);
+        if (b1.val > 0 && b1.val <= 35) {
+          lockedFrame.len = b1.val;
+          document.getElementById('bitsBox').textContent += ' ' + b1.bitsStr;
+          setState(`RX (0/${lockedFrame.len})`, '#4ade80');
+        } else {
+          lockedFrame = null;
+          setState('IDLE', '#fbbf24');
           return;
         }
+      }
 
-        // تحديث الـ Threshold ديناميكياً من مستويات البت نفسه
-        const bitMid = (bitHigh + bitLow) / 2;
-        threshold = threshold * 0.65 + bitMid * 0.35;
-
-        const decodedBit = (avg0 >= avg1) ? 1 : 0;
-        recentBits = (recentBits + decodedBit).slice(-36);
-        document.getElementById('bitsBox').textContent = recentBits;
-
-        bitBuffer.push(decodedBit);
-        bitStart += CHIP_MS * 2;
-        sum0 = 0; cnt0 = 0;
-        sum1 = 0; cnt1 = 0;
-        edgeSynced = false;
-
-        // فحص بايت المزامنة 0xA5
-        if (bitBuffer.length === 8) {
-          if (bitsToByte(bitBuffer, 0) !== 0xA5) {
-            resetToIdle(sig, now);
-            return;
-          }
+      // تحديث عدد الحروف المستلمة لايف
+      if (lockedFrame.len !== null) {
+        const completedBytes = Math.floor((elapsed - 40) / BIT_MS / 8);
+        if (completedBytes > lockedFrame.shownBytes && completedBytes <= 2 + lockedFrame.len) {
+          const bNew = decodeByteAt(lockedFrame.t0, completedBytes - 1);
+          document.getElementById('bitsBox').textContent =
+            (document.getElementById('bitsBox').textContent + ' ' + bNew.bitsStr).slice(-44);
+          lockedFrame.shownBytes = completedBytes;
+          const charsDone = Math.min(lockedFrame.len, completedBytes - 2);
+          setState(`RX (${charsDone}/${lockedFrame.len})`, '#4ade80');
         }
 
-        // فحص طول الرسالة
-        if (bitBuffer.length === 16) {
-          const len = bitsToByte(bitBuffer, 8);
-          if (len === 0 || len > 35) {
-            resetToIdle(sig, now);
-            return;
+        const totalBytes = 3 + lockedFrame.len;
+        if (elapsed >= totalBytes * 8 * BIT_MS + 50) {
+          let msg = '';
+          let calcXor = lockedFrame.len;
+          for (let i = 0; i < lockedFrame.len; i++) {
+            const chByte = decodeByteAt(lockedFrame.t0, 2 + i);
+            calcXor ^= chByte.val;
+            msg += (chByte.val >= 32 && chByte.val <= 126) ? String.fromCharCode(chByte.val) : '?';
           }
-        }
+          const rxXorByte = decodeByteAt(lockedFrame.t0, 2 + lockedFrame.len);
+          logMsg(msg, calcXor === rxXorByte.val, snr);
 
-        // اكتمال الفريم بالكامل والتحقق من XOR Checksum
-        if (bitBuffer.length >= 24) {
-          const len = bitsToByte(bitBuffer, 8);
-          const totalBits = (3 + len) * 8;
-          if (bitBuffer.length === totalBits) {
-            let msg = '';
-            let calcXor = len;
-            for (let i = 0; i < len; i++) {
-              const ch = bitsToByte(bitBuffer, (2 + i) * 8);
-              calcXor ^= ch;
-              msg += (ch >= 32 && ch <= 126) ? String.fromCharCode(ch) : '?';
-            }
-            const rxXor = bitsToByte(bitBuffer, (2 + len) * 8);
-            const contrast = Math.max(1, highCalib - lowCalib);
-            const snr = Math.round(20 * Math.log10(contrast / 2.5));
-            document.getElementById('snrVal').textContent = `${snr} dB`;
-            logMsg(msg, calcXor === rxXor, snr);
-
-            // تصفير فوري للاستعداد للرسالة التالية
-            setTimeout(() => resetToIdle(measureHotspotPeak(), performance.now()), 250);
-            rxState = 'DONE';
-          }
+          lockedFrame = null;
+          setState('IDLE', '#fbbf24');
         }
       }
     }
@@ -359,21 +357,17 @@
     wctx.fillStyle = '#030712';
     wctx.fillRect(0, 0, waveCanvas.width, waveCanvas.height);
 
-    // عمل Auto-Zoom للرسم البياني عشان الموجة تبان واضحة مهما كان المدى ضيق
-    const minVal = Math.max(0, Math.min(...sigHistory, threshold) - 10);
-    const maxVal = Math.min(255, Math.max(...sigHistory, threshold) + 10);
-    const span = Math.max(15, maxVal - minVal);
-
+    const minVal = Math.max(0, Math.min(...sigHistory, currentMid) - 8);
+    const maxVal = Math.min(255, Math.max(...sigHistory, currentMid) + 8);
+    const span = Math.max(12, maxVal - minVal);
     const mapY = (v) => waveCanvas.height - ((v - minVal) / span) * (waveCanvas.height - 16) - 8;
 
-    // رسم خط الـ Decision Threshold في منتصف الموجة بالظبط
-    const thY = mapY(threshold);
+    const thY = mapY(currentMid);
     wctx.strokeStyle = 'rgba(248, 113, 113, 0.7)';
     wctx.setLineDash([5, 5]);
     wctx.beginPath(); wctx.moveTo(0, thY); wctx.lineTo(waveCanvas.width, thY); wctx.stroke();
     wctx.setLineDash([]);
 
-    // رسم موجة الضوء المستقبلة
     wctx.strokeStyle = '#38bdf8';
     wctx.lineWidth = 2.5;
     wctx.beginPath();
