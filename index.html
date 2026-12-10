@@ -42,7 +42,7 @@
 </head>
 <body>
   <h1>📡 Acoustic OOK / ASK Receiver</h1>
-  <div class="sub">Active Buzzer Carrier • Manchester Line Coding • Auto-Sync</div>
+  <div class="sub">Active Buzzer Carrier • Manchester Edge-Sync • Auto-Lock</div>
 
   <div class="toolbar">
     <button id="startBtn">🎙️ Start Listening</button>
@@ -78,17 +78,24 @@
   </div>
 
 <script>
-  const CHIP_MS = 65;
+  const CHIP_MS = 90;
   let audioCtx, analyser, freqData;
   let noiseFloor = 30;
-  let threshold = 65;
+  let threshold = 110;
   let lockedFreq = 0;
 
   let rxState = 'IDLE';
   let stateTime = 0;
+  let silentSince = 0;
   let peakCalib = 0;
-  let nextSampleTime = 0;
-  let chipBuffer = [];
+
+  // متغيرات المزامنة الذاتية لـ Manchester
+  let bitStart = 0;
+  let c0 = null;
+  let edgeSynced = false;
+  let prevAbove = false;
+  let bitBuffer = [];
+  let badBitCount = 0;
   let recentBits = '';
   let envHistory = new Array(120).fill(0);
 
@@ -108,6 +115,11 @@
     el.style.color = color;
   }
 
+  function enterCooldown(now) {
+    silentSince = 0;
+    setState('COOLDOWN', '#94a3b8');
+  }
+
   function logMsg(text, valid, snr) {
     const log = document.getElementById('logBox');
     const div = document.createElement('div');
@@ -117,7 +129,6 @@
     log.prepend(div);
   }
 
-  // قياس أعلى طاقة في نطاق ترددات الـ Active Buzzer (1700Hz - 3600Hz)
   function getBuzzerBandPeak() {
     const nyquist = audioCtx.sampleRate / 2;
     const binSize = nyquist / analyser.frequencyBinCount;
@@ -135,14 +146,10 @@
     return { energy: maxVal, freq: Math.round(maxIdx * binSize) };
   }
 
-  function decodeManchesterByte(chips, byteIdx) {
+  function bitsToByte(arr, bitOffset) {
     let val = 0;
-    const start = byteIdx * 16;
-    for (let b = 0; b < 8; b++) {
-      const c0 = chips[start + b * 2];
-      const c1 = chips[start + b * 2 + 1];
-      const bit = (c0 === 1 && c1 === 0) ? 1 : 0;
-      val = (val << 1) | bit;
+    for (let i = 0; i < 8; i++) {
+      val = (val << 1) | arr[bitOffset + i];
     }
     return val;
   }
@@ -155,6 +162,16 @@
     envHistory.push(energy);
     envHistory.shift();
 
+    if (rxState === 'COOLDOWN') {
+      if (energy < threshold) {
+        if (silentSince === 0) silentSince = now;
+        if (now - silentSince >= 240) setState('IDLE', '#fbbf24');
+      } else {
+        silentSince = 0;
+      }
+      return;
+    }
+
     if (rxState === 'IDLE') {
       if (energy < noiseFloor + 18) {
         noiseFloor = noiseFloor * 0.96 + energy * 0.04;
@@ -162,7 +179,7 @@
       const snr = Math.max(0, Math.round((energy - noiseFloor) * 0.45));
       document.getElementById('snrVal').textContent = `${snr} dB`;
 
-      if (energy > noiseFloor + 30) {
+      if (energy > noiseFloor + 35) {
         peakCalib = energy;
         lockedFreq = freq;
         stateTime = now;
@@ -177,8 +194,10 @@
         lockedFreq = freq;
       }
       document.getElementById('freqVal').textContent = `${lockedFreq} Hz`;
-      if (now - stateTime >= 240) {
-        threshold = noiseFloor + (peakCalib - noiseFloor) * 0.45;
+      if (now - stateTime >= 260) {
+        // رفع الـ Threshold لمنتصف الموجة الفعلي فوق ذيل رنين البازر
+        threshold = noiseFloor + (peakCalib - noiseFloor) * 0.62;
+        silentSince = 0;
         stateTime = now;
         setState('GUARD', '#a855f7');
       }
@@ -187,76 +206,111 @@
 
     if (rxState === 'GUARD') {
       if (energy < threshold) {
-        stateTime = now;
-        setState('SYNC', '#38bdf8');
-      } else if (now - stateTime > 500) {
-        setState('IDLE', '#fbbf24');
+        if (silentSince === 0) silentSince = now;
+        if (now - silentSince >= 70) {
+          stateTime = now;
+          setState('SYNC', '#38bdf8');
+        }
+      } else {
+        silentSince = 0;
+        if (now - stateTime > 650) enterCooldown(now);
       }
       return;
     }
 
     if (rxState === 'SYNC') {
       if (energy >= threshold) {
-        // بداية أول Chip في بايت المزامنة 0xA5
-        chipBuffer = [];
+        bitStart = now;
+        c0 = null;
+        edgeSynced = false;
+        prevAbove = true;
+        bitBuffer = [];
+        badBitCount = 0;
         recentBits = '';
-        nextSampleTime = now + (CHIP_MS * 0.5);
         setState('RX DATA', '#4ade80');
-      } else if (now - stateTime > 450) {
+      } else if (now - stateTime > 600) {
         setState('IDLE', '#fbbf24');
       }
       return;
     }
 
     if (rxState === 'RX DATA') {
-      if (now >= nextSampleTime) {
-        nextSampleTime += CHIP_MS;
-        const chip = (energy >= threshold) ? 1 : 0;
-        chipBuffer.push(chip);
+      const currAbove = (energy >= threshold);
+      const elapsed = now - bitStart;
 
-        if (chipBuffer.length % 2 === 0) {
-          const c0 = chipBuffer[chipBuffer.length - 2];
-          const c1 = chipBuffer[chipBuffer.length - 1];
-          const bitChar = (c0 === 1 && c1 === 0) ? '1' : ((c0 === 0 && c1 === 1) ? '0' : '?');
-          recentBits = (recentBits + bitChar).slice(-36);
-          document.getElementById('bitsBox').textContent = recentBits;
+      // قراءة النصف الأول من البت
+      if (c0 === null && elapsed >= CHIP_MS * 0.45) {
+        c0 = currAbove ? 1 : 0;
+      }
+
+      // إعادة ضبط الساعة تلقائياً عند حافة المنتصف (Manchester Edge Lock)
+      if (!edgeSynced && currAbove !== prevAbove && elapsed >= CHIP_MS * 0.60 && elapsed <= CHIP_MS * 1.40) {
+        bitStart = now - CHIP_MS;
+        edgeSynced = true;
+      }
+      prevAbove = currAbove;
+
+      // قراءة النصف الثاني واكتمال البت
+      if (c0 !== null && (now - bitStart) >= CHIP_MS * 1.45) {
+        const c1 = currAbove ? 1 : 0;
+        let decodedBit = -1;
+        if (c0 === 1 && c1 === 0) decodedBit = 1;
+        else if (c0 === 0 && c1 === 1) decodedBit = 0;
+
+        recentBits = (recentBits + (decodedBit === -1 ? '?' : decodedBit)).slice(-36);
+        document.getElementById('bitsBox').textContent = recentBits;
+
+        if (decodedBit === -1) {
+          badBitCount++;
+          if (badBitCount >= 2) {
+            enterCooldown(now);
+            return;
+          }
+          decodedBit = 0;
+        } else {
+          badBitCount = 0;
         }
 
-        // التحقق من بايت المزامنة 0xA5 بعد 16 Chip
-        if (chipBuffer.length === 16) {
-          const syncByte = decodeManchesterByte(chipBuffer, 0);
+        bitBuffer.push(decodedBit);
+        bitStart += CHIP_MS * 2;
+        c0 = null;
+        edgeSynced = false;
+
+        // فحص بايت المزامنة 0xA5 بعد أول 8 بت
+        if (bitBuffer.length === 8) {
+          const syncByte = bitsToByte(bitBuffer, 0);
           if (syncByte !== 0xA5) {
-            setState('IDLE', '#fbbf24');
+            enterCooldown(now);
             return;
           }
         }
 
-        // قراءة طول الرسالة بعد 32 Chip
-        if (chipBuffer.length === 32) {
-          const len = decodeManchesterByte(chipBuffer, 1);
+        // فحص طول الرسالة بعد 16 بت
+        if (bitBuffer.length === 16) {
+          const len = bitsToByte(bitBuffer, 8);
           if (len === 0 || len > 40) {
-            setState('IDLE', '#fbbf24');
+            enterCooldown(now);
             return;
           }
         }
 
         // اكتمال الفريم بالكامل
-        if (chipBuffer.length >= 32) {
-          const len = decodeManchesterByte(chipBuffer, 1);
-          const totalChips = (3 + len) * 16;
-          if (chipBuffer.length === totalChips) {
+        if (bitBuffer.length >= 24) {
+          const len = bitsToByte(bitBuffer, 8);
+          const totalBits = (3 + len) * 8;
+          if (bitBuffer.length === totalBits) {
             let msg = '';
             let calcXor = len;
             for (let i = 0; i < len; i++) {
-              const ch = decodeManchesterByte(chipBuffer, 2 + i);
+              const ch = bitsToByte(bitBuffer, (2 + i) * 8);
               calcXor ^= ch;
               msg += (ch >= 32 && ch <= 126) ? String.fromCharCode(ch) : '?';
             }
-            const rxXor = decodeManchesterByte(chipBuffer, 2 + len);
+            const rxXor = bitsToByte(bitBuffer, (2 + len) * 8);
             const snr = Math.max(0, Math.round((peakCalib - noiseFloor) * 0.45));
             document.getElementById('snrVal').textContent = `${snr} dB`;
             logMsg(msg, calcXor === rxXor, snr);
-            setState('IDLE', '#fbbf24');
+            enterCooldown(now);
           }
         }
       }
@@ -271,14 +325,12 @@
     ctx.fillStyle = '#030712';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    // رسم خط الـ Decision Threshold
     const thY = canvas.height - (threshold / 255) * (canvas.height - 15);
-    ctx.strokeStyle = 'rgba(248, 113, 113, 0.5)';
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.6)';
     ctx.setLineDash([5, 5]);
     ctx.beginPath(); ctx.moveTo(0, thY); ctx.lineTo(canvas.width, thY); ctx.stroke();
     ctx.setLineDash([]);
 
-    // رسم موجة الـ OOK Envelope الحية
     ctx.strokeStyle = '#38bdf8';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
@@ -301,7 +353,7 @@
       const src = audioCtx.createMediaStreamSource(stream);
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.1;
+      analyser.smoothingTimeConstant = 0.08;
       src.connect(analyser);
       freqData = new Uint8Array(analyser.frequencyBinCount);
 
