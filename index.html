@@ -42,7 +42,7 @@
 </head>
 <body>
   <h1>📡 Acoustic OOK / ASK Receiver</h1>
-  <div class="sub">Active Buzzer Carrier • Manchester Edge-Sync • Auto-Lock</div>
+  <div class="sub">Narrowband DSP Filter • Sideband Noise Rejection • Matched Filter</div>
 
   <div class="toolbar">
     <button id="startBtn">🎙️ Start Listening</button>
@@ -56,11 +56,11 @@
         <div class="v" id="stateVal" style="color:#fbbf24;">IDLE</div>
       </div>
       <div class="stat">
-        <div class="k">Carrier fc</div>
+        <div class="k">Locked fc</div>
         <div class="v" id="freqVal">-- Hz</div>
       </div>
       <div class="stat">
-        <div class="k">SNR</div>
+        <div class="k">In-Band SNR</div>
         <div class="v" id="snrVal">-- dB</div>
       </div>
     </div>
@@ -71,31 +71,33 @@
     </div>
 
     <div class="box">
-      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:6px;">Live OOK Demodulated Envelope (ASK Carrier):</div>
+      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:6px;">Filtered Narrowband Envelope (Voice-Rejected):</div>
       <canvas id="envCanvas" width="460" height="145"></canvas>
-      <div class="bitstream" id="bitsBox">Waiting for buzzer carrier...</div>
+      <div class="bitstream" id="bitsBox">Waiting for pure buzzer carrier...</div>
     </div>
   </div>
 
 <script>
   const CHIP_MS = 90;
   let audioCtx, analyser, freqData;
-  let noiseFloor = 30;
-  let threshold = 110;
+  let lockedBin = -1;
   let lockedFreq = 0;
+  let threshold = 45;
 
   let rxState = 'IDLE';
   let stateTime = 0;
   let silentSince = 0;
-  let peakCalib = 0;
+  let peakPromSum = 0;
+  let peakPromCnt = 0;
 
-  // متغيرات المزامنة الذاتية لـ Manchester
+  // متغيرات الـ Integrate & Dump Matched Filter
   let bitStart = 0;
-  let c0 = null;
+  let sum0 = 0, cnt0 = 0;
+  let sum1 = 0, cnt1 = 0;
   let edgeSynced = false;
   let prevAbove = false;
   let bitBuffer = [];
-  let badBitCount = 0;
+  let silenceBits = 0;
   let recentBits = '';
   let envHistory = new Array(120).fill(0);
 
@@ -115,7 +117,7 @@
     el.style.color = color;
   }
 
-  function enterCooldown(now) {
+  function enterCooldown() {
     silentSince = 0;
     setState('COOLDOWN', '#94a3b8');
   }
@@ -129,21 +131,34 @@
     log.prepend(div);
   }
 
-  function getBuzzerBandPeak() {
+  // قياس القمة الضيقة للبازر وطرح الترددات الجانبية (رفض الكلام والضوضاء العريضة)
+  function getBinProminence(bin) {
+    const center = Math.max(freqData[bin], freqData[bin - 1] || 0, freqData[bin + 1] || 0);
+    const guard = (
+      (freqData[bin - 4] || 0) +
+      (freqData[bin - 3] || 0) +
+      (freqData[bin + 3] || 0) +
+      (freqData[bin + 4] || 0)
+    ) / 4;
+    return Math.max(0, center - guard * 0.85);
+  }
+
+  function scanSharpCarrier() {
     const nyquist = audioCtx.sampleRate / 2;
     const binSize = nyquist / analyser.frequencyBinCount;
-    const minBin = Math.floor(1700 / binSize);
-    const maxBin = Math.min(analyser.frequencyBinCount - 1, Math.ceil(3600 / binSize));
+    const minBin = Math.floor(1800 / binSize);
+    const maxBin = Math.min(analyser.frequencyBinCount - 6, Math.ceil(3500 / binSize));
 
-    let maxVal = 0;
-    let maxIdx = minBin;
+    let bestProm = 0;
+    let bestBin = minBin;
     for (let i = minBin; i <= maxBin; i++) {
-      if (freqData[i] > maxVal) {
-        maxVal = freqData[i];
-        maxIdx = i;
+      const prom = getBinProminence(i);
+      if (prom > bestProm) {
+        bestProm = prom;
+        bestBin = i;
       }
     }
-    return { energy: maxVal, freq: Math.round(maxIdx * binSize) };
+    return { prom: bestProm, bin: bestBin, freq: Math.round(bestBin * binSize) };
   }
 
   function bitsToByte(arr, bitOffset) {
@@ -156,76 +171,84 @@
 
   function processOOK() {
     analyser.getByteFrequencyData(freqData);
-    const { energy, freq } = getBuzzerBandPeak();
     const now = performance.now();
 
-    envHistory.push(energy);
-    envHistory.shift();
-
-    if (rxState === 'COOLDOWN') {
-      if (energy < threshold) {
-        if (silentSince === 0) silentSince = now;
-        if (now - silentSince >= 240) setState('IDLE', '#fbbf24');
-      } else {
-        silentSince = 0;
-      }
-      return;
-    }
-
-    if (rxState === 'IDLE') {
-      if (energy < noiseFloor + 18) {
-        noiseFloor = noiseFloor * 0.96 + energy * 0.04;
-      }
-      const snr = Math.max(0, Math.round((energy - noiseFloor) * 0.45));
-      document.getElementById('snrVal').textContent = `${snr} dB`;
-
-      if (energy > noiseFloor + 35) {
-        peakCalib = energy;
-        lockedFreq = freq;
+    // في حالة السكون نبحث عن نغمة نقية؛ وبعد القفل نراقب تردد البازر فقط
+    let signal = 0;
+    if (rxState === 'IDLE' || rxState === 'LOCKING') {
+      const scan = scanSharpCarrier();
+      signal = scan.prom;
+      if (rxState === 'IDLE' && signal > 55) {
+        lockedBin = scan.bin;
+        lockedFreq = scan.freq;
+        peakPromSum = signal;
+        peakPromCnt = 1;
         stateTime = now;
         setState('LOCKING', '#38bdf8');
+      } else if (rxState === 'LOCKING') {
+        if (signal > 40) {
+          // تحديث أدق تردد للبازر أثناء نبضة البداية
+          if (scan.prom > (peakPromSum / peakPromCnt) * 0.8) {
+            lockedBin = scan.bin;
+            lockedFreq = scan.freq;
+          }
+          peakPromSum += signal;
+          peakPromCnt++;
+        }
+        document.getElementById('freqVal').textContent = `${lockedFreq} Hz`;
+        if (now - stateTime >= 250) {
+          const avgPeak = peakPromSum / Math.max(1, peakPromCnt);
+          threshold = Math.max(28, avgPeak * 0.42);
+          silentSince = 0;
+          stateTime = now;
+          setState('GUARD', '#a855f7');
+        }
       }
-      return;
+    } else {
+      signal = getBinProminence(lockedBin);
     }
 
-    if (rxState === 'LOCKING') {
-      if (energy > peakCalib) {
-        peakCalib = energy;
-        lockedFreq = freq;
-      }
-      document.getElementById('freqVal').textContent = `${lockedFreq} Hz`;
-      if (now - stateTime >= 260) {
-        // رفع الـ Threshold لمنتصف الموجة الفعلي فوق ذيل رنين البازر
-        threshold = noiseFloor + (peakCalib - noiseFloor) * 0.62;
+    envHistory.push(signal);
+    envHistory.shift();
+
+    const snrDb = Math.max(0, Math.round(signal * 0.35));
+    if (rxState === 'IDLE' || rxState === 'RX DATA') {
+      document.getElementById('snrVal').textContent = `${snrDb} dB`;
+    }
+
+    if (rxState === 'COOLDOWN') {
+      if (signal < threshold * 0.6) {
+        if (silentSince === 0) silentSince = now;
+        if (now - silentSince >= 200) setState('IDLE', '#fbbf24');
+      } else {
         silentSince = 0;
-        stateTime = now;
-        setState('GUARD', '#a855f7');
       }
       return;
     }
 
     if (rxState === 'GUARD') {
-      if (energy < threshold) {
+      if (signal < threshold) {
         if (silentSince === 0) silentSince = now;
-        if (now - silentSince >= 70) {
+        if (now - silentSince >= 65) {
           stateTime = now;
           setState('SYNC', '#38bdf8');
         }
       } else {
         silentSince = 0;
-        if (now - stateTime > 650) enterCooldown(now);
+        if (now - stateTime > 650) enterCooldown();
       }
       return;
     }
 
     if (rxState === 'SYNC') {
-      if (energy >= threshold) {
+      if (signal >= threshold) {
         bitStart = now;
-        c0 = null;
+        sum0 = 0; cnt0 = 0;
+        sum1 = 0; cnt1 = 0;
         edgeSynced = false;
         prevAbove = true;
         bitBuffer = [];
-        badBitCount = 0;
+        silenceBits = 0;
         recentBits = '';
         setState('RX DATA', '#4ade80');
       } else if (now - stateTime > 600) {
@@ -235,66 +258,71 @@
     }
 
     if (rxState === 'RX DATA') {
-      const currAbove = (energy >= threshold);
+      const currAbove = (signal >= threshold);
       const elapsed = now - bitStart;
 
-      // قراءة النصف الأول من البت
-      if (c0 === null && elapsed >= CHIP_MS * 0.45) {
-        c0 = currAbove ? 1 : 0;
+      // تجميع عينات النصف الأول من البت (Integrate Window 1)
+      if (elapsed >= CHIP_MS * 0.18 && elapsed <= CHIP_MS * 0.85) {
+        sum0 += signal;
+        cnt0++;
       }
 
-      // إعادة ضبط الساعة تلقائياً عند حافة المنتصف (Manchester Edge Lock)
+      // مزامنة الساعة مع حافة المنتصف
       if (!edgeSynced && currAbove !== prevAbove && elapsed >= CHIP_MS * 0.60 && elapsed <= CHIP_MS * 1.40) {
         bitStart = now - CHIP_MS;
         edgeSynced = true;
       }
       prevAbove = currAbove;
 
-      // قراءة النصف الثاني واكتمال البت
-      if (c0 !== null && (now - bitStart) >= CHIP_MS * 1.45) {
-        const c1 = currAbove ? 1 : 0;
-        let decodedBit = -1;
-        if (c0 === 1 && c1 === 0) decodedBit = 1;
-        else if (c0 === 0 && c1 === 1) decodedBit = 0;
+      // تجميع عينات النصف الثاني من البت (Integrate Window 2)
+      if (elapsed >= CHIP_MS * 1.18 && elapsed <= CHIP_MS * 1.85) {
+        sum1 += signal;
+        cnt1++;
+      }
 
-        recentBits = (recentBits + (decodedBit === -1 ? '?' : decodedBit)).slice(-36);
-        document.getElementById('bitsBox').textContent = recentBits;
+      // اتخاذ القرار التفاضلي عند نهاية البت
+      if (elapsed >= CHIP_MS * 1.88) {
+        const avg0 = cnt0 > 0 ? (sum0 / cnt0) : signal;
+        const avg1 = cnt1 > 0 ? (sum1 / cnt1) : signal;
 
-        if (decodedBit === -1) {
-          badBitCount++;
-          if (badBitCount >= 2) {
-            enterCooldown(now);
+        if (Math.max(avg0, avg1) < threshold * 0.45) {
+          silenceBits++;
+          if (silenceBits >= 2) {
+            enterCooldown();
             return;
           }
-          decodedBit = 0;
         } else {
-          badBitCount = 0;
+          silenceBits = 0;
         }
+
+        const decodedBit = (avg0 >= avg1) ? 1 : 0;
+        recentBits = (recentBits + decodedBit).slice(-36);
+        document.getElementById('bitsBox').textContent = recentBits;
 
         bitBuffer.push(decodedBit);
         bitStart += CHIP_MS * 2;
-        c0 = null;
+        sum0 = 0; cnt0 = 0;
+        sum1 = 0; cnt1 = 0;
         edgeSynced = false;
 
-        // فحص بايت المزامنة 0xA5 بعد أول 8 بت
+        // فحص بايت المزامنة 0xA5
         if (bitBuffer.length === 8) {
-          const syncByte = bitsToByte(bitBuffer, 0);
-          if (syncByte !== 0xA5) {
-            enterCooldown(now);
+          if (bitsToByte(bitBuffer, 0) !== 0xA5) {
+            enterCooldown();
             return;
           }
         }
 
-        // فحص طول الرسالة بعد 16 بت
+        // فحص طول الرسالة
         if (bitBuffer.length === 16) {
           const len = bitsToByte(bitBuffer, 8);
           if (len === 0 || len > 40) {
-            enterCooldown(now);
+            enterCooldown();
             return;
           }
         }
 
-        // اكتمال الفريم بالكامل
+        // اكتمال الرسالة والتحقق من الـ Checksum
         if (bitBuffer.length >= 24) {
           const len = bitsToByte(bitBuffer, 8);
           const totalBits = (3 + len) * 8;
@@ -307,10 +335,9 @@
               msg += (ch >= 32 && ch <= 126) ? String.fromCharCode(ch) : '?';
             }
             const rxXor = bitsToByte(bitBuffer, (2 + len) * 8);
-            const snr = Math.max(0, Math.round((peakCalib - noiseFloor) * 0.45));
-            document.getElementById('snrVal').textContent = `${snr} dB`;
-            logMsg(msg, calcXor === rxXor, snr);
-            enterCooldown(now);
+            const avgPeak = peakPromSum / Math.max(1, peakPromCnt);
+            logMsg(msg, calcXor === rxXor, Math.round(avgPeak * 0.35));
+            enterCooldown();
           }
         }
       }
@@ -325,8 +352,8 @@
     ctx.fillStyle = '#030712';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const thY = canvas.height - (threshold / 255) * (canvas.height - 15);
-    ctx.strokeStyle = 'rgba(248, 113, 113, 0.6)';
+    const thY = canvas.height - (threshold / 220) * (canvas.height - 15);
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.55)';
     ctx.setLineDash([5, 5]);
     ctx.beginPath(); ctx.moveTo(0, thY); ctx.lineTo(canvas.width, thY); ctx.stroke();
     ctx.setLineDash([]);
@@ -336,7 +363,7 @@
     ctx.beginPath();
     for (let i = 0; i < envHistory.length; i++) {
       const x = (i / (envHistory.length - 1)) * canvas.width;
-      const y = canvas.height - (envHistory[i] / 255) * (canvas.height - 15);
+      const y = canvas.height - (envHistory[i] / 220) * (canvas.height - 15);
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -345,15 +372,20 @@
   document.getElementById('startBtn').onclick = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+        audio: {
+          channelCount: 1,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false
+        }
       });
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === 'suspended') await audioCtx.resume();
 
       const src = audioCtx.createMediaStreamSource(stream);
       analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.08;
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.05;
       src.connect(analyser);
       freqData = new Uint8Array(analyser.frequencyBinCount);
 
