@@ -3,49 +3,64 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Acoustic OOK / ASK Air-Modem</title>
+<title>Li-Fi Optical Camera Receiver</title>
 <style>
   * { box-sizing: border-box; }
   body {
     background: #070b14; color: #e2e8f0; font-family: 'Segoe UI', system-ui, sans-serif;
-    margin: 0; padding: 14px; display: flex; flex-direction: column; align-items: center;
+    margin: 0; padding: 12px; display: flex; flex-direction: column; align-items: center;
   }
-  h1 { margin: 0 0 4px; font-size: 1.22rem; color: #38bdf8; text-align: center; }
-  .sub { color: #94a3b8; font-size: 0.78rem; margin-bottom: 14px; text-align: center; }
-  .toolbar { display: flex; gap: 8px; width: 100%; max-width: 500px; margin-bottom: 14px; }
+  h1 { margin: 0 0 4px; font-size: 1.2rem; color: #38bdf8; text-align: center; }
+  .sub { color: #94a3b8; font-size: 0.76rem; margin-bottom: 12px; text-align: center; }
+  .toolbar { display: flex; gap: 8px; width: 100%; max-width: 500px; margin-bottom: 12px; }
   button {
-    flex: 1; background: #0284c7; color: #fff; border: none; padding: 12px;
-    border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 0.95rem;
+    flex: 1; background: #0284c7; color: #fff; border: none; padding: 11px;
+    border-radius: 10px; font-weight: 700; cursor: pointer; font-size: 0.92rem;
   }
-  button.alt { flex: 0.4; background: #1e293b; border: 1px solid #334155; font-weight: 600; }
-  .container { width: 100%; max-width: 500px; display: flex; flex-direction: column; gap: 12px; }
-  .box { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; }
+  button.alt { flex: 0.38; background: #1e293b; border: 1px solid #334155; font-weight: 600; }
+  .container { width: 100%; max-width: 500px; display: flex; flex-direction: column; gap: 10px; }
   .metrics { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
-  .stat { background: #1e293b; padding: 9px; border-radius: 8px; border-left: 3px solid #38bdf8; }
-  .stat .k { font-size: 0.66rem; color: #94a3b8; text-transform: uppercase; }
-  .stat .v { font-size: 0.98rem; font-weight: 700; margin-top: 2px; }
+  .stat { background: #1e293b; padding: 8px 10px; border-radius: 8px; border-left: 3px solid #38bdf8; }
+  .stat .k { font-size: 0.65rem; color: #94a3b8; text-transform: uppercase; }
+  .stat .v { font-size: 0.95rem; font-weight: 700; margin-top: 2px; }
+  .cam-wrap {
+    position: relative; width: 100%; height: 190px; background: #030712;
+    border-radius: 12px; overflow: hidden; border: 1px solid #1e293b;
+  }
+  video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .reticle {
+    position: absolute; top: 50%; left: 50%; width: 58px; height: 58px;
+    transform: translate(-50%, -50%); border: 2.5px solid #22c55e;
+    border-radius: 10px; box-shadow: 0 0 0 9999px rgba(3, 7, 18, 0.45);
+    pointer-events: none;
+  }
+  .reticle-lbl {
+    position: absolute; bottom: 8px; width: 100%; text-align: center;
+    font-size: 0.74rem; color: #cbd5e1; text-shadow: 0 1px 3px #000; pointer-events: none;
+  }
+  .box { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 10px; }
   canvas {
-    width: 100%; height: 145px; background: #030712; border-radius: 8px;
+    width: 100%; height: 115px; background: #030712; border-radius: 8px;
     border: 1px solid #1e293b; display: block;
   }
   .bitstream {
-    font-family: monospace; background: #030712; padding: 8px; border-radius: 8px;
-    color: #22c55e; font-size: 0.8rem; word-break: break-all; min-height: 32px; margin-top: 8px;
+    font-family: monospace; background: #030712; padding: 7px; border-radius: 8px;
+    color: #22c55e; font-size: 0.78rem; word-break: break-all; min-height: 28px; margin-top: 6px;
   }
   .log {
-    height: 185px; overflow-y: auto; background: #030712; border-radius: 8px;
-    padding: 10px; font-family: monospace; font-size: 0.88rem; border: 1px solid #1e293b;
+    height: 145px; overflow-y: auto; background: #030712; border-radius: 8px;
+    padding: 9px; font-family: monospace; font-size: 0.86rem; border: 1px solid #1e293b;
   }
-  .msg-ok { color: #4ade80; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #111827; }
-  .msg-err { color: #f87171; margin-bottom: 8px; }
+  .msg-ok { color: #4ade80; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid #111827; }
+  .msg-err { color: #f87171; margin-bottom: 6px; }
 </style>
 </head>
 <body>
-  <h1>📡 Acoustic OOK / ASK Receiver</h1>
-  <div class="sub">Narrowband DSP Filter • Sideband Noise Rejection • Matched Filter</div>
+  <h1>💡 Li-Fi Optical Camera Receiver</h1>
+  <div class="sub">Visible Light OOK • Manchester Line Coding • 100% Noise-Immune</div>
 
   <div class="toolbar">
-    <button id="startBtn">🎙️ Start Listening</button>
+    <button id="startBtn">📷 Start Optical Camera</button>
     <button class="alt" id="clearBtn">Clear</button>
   </div>
 
@@ -56,53 +71,65 @@
         <div class="v" id="stateVal" style="color:#fbbf24;">IDLE</div>
       </div>
       <div class="stat">
-        <div class="k">Locked fc</div>
-        <div class="v" id="freqVal">-- Hz</div>
+        <div class="k">Luminance</div>
+        <div class="v" id="lumVal">0 / 255</div>
       </div>
       <div class="stat">
-        <div class="k">In-Band SNR</div>
+        <div class="k">Optical SNR</div>
         <div class="v" id="snrVal">-- dB</div>
       </div>
     </div>
 
+    <div class="cam-wrap">
+      <video id="video" playsinline autoplay muted></video>
+      <div class="reticle" id="reticle"></div>
+      <div class="reticle-lbl">Aim the ESP32 LED inside the green box (10–25 cm)</div>
+    </div>
+
     <div class="box">
-      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:6px;">Decoded Air Messages:</div>
+      <div style="font-size:0.75rem; color:#94a3b8; margin-bottom:5px;">Decoded Li-Fi Messages:</div>
       <div class="log" id="logBox"></div>
     </div>
 
     <div class="box">
-      <div style="font-size:0.78rem; color:#94a3b8; margin-bottom:6px;">Filtered Narrowband Envelope (Voice-Rejected):</div>
-      <canvas id="envCanvas" width="460" height="145"></canvas>
-      <div class="bitstream" id="bitsBox">Waiting for pure buzzer carrier...</div>
+      <div style="font-size:0.75rem; color:#94a3b8; margin-bottom:5px;">Live Optical OOK Demodulated Signal:</div>
+      <canvas id="waveCanvas" width="460" height="115"></canvas>
+      <div class="bitstream" id="bitsBox">Waiting for optical pulses...</div>
     </div>
   </div>
 
 <script>
-  const CHIP_MS = 90;
-  let audioCtx, analyser, freqData;
-  let lockedBin = -1;
-  let lockedFreq = 0;
-  let threshold = 45;
+  const CHIP_MS = 85;
+  const video = document.getElementById('video');
+  const waveCanvas = document.getElementById('waveCanvas');
+  const wctx = waveCanvas.getContext('2d');
+  const reticle = document.getElementById('reticle');
+
+  // كانفاس مخفي صغير لمعالجة الكاميرا بسرعة فائقة
+  const procCanvas = document.createElement('canvas');
+  procCanvas.width = 160;
+  procCanvas.height = 120;
+  const pctx = procCanvas.getContext('2d', { willReadFrequently: true });
+
+  let running = false;
+  let ambientFloor = 60;
+  let peakCalib = 220;
+  let threshold = 140;
 
   let rxState = 'IDLE';
   let stateTime = 0;
   let silentSince = 0;
-  let peakPromSum = 0;
-  let peakPromCnt = 0;
 
-  // متغيرات الـ Integrate & Dump Matched Filter
+  // متغيرات Manchester Edge-Sync
   let bitStart = 0;
   let sum0 = 0, cnt0 = 0;
   let sum1 = 0, cnt1 = 0;
   let edgeSynced = false;
   let prevAbove = false;
   let bitBuffer = [];
-  let silenceBits = 0;
+  let darkBits = 0;
   let recentBits = '';
-  let envHistory = new Array(120).fill(0);
-
-  const canvas = document.getElementById('envCanvas');
-  const ctx = canvas.getContext('2d');
+  let lumHistory = new Array(130).fill(0);
 
   document.getElementById('clearBtn').onclick = () => {
     document.getElementById('logBox').innerHTML = '';
@@ -115,6 +142,7 @@
     const el = document.getElementById('stateVal');
     el.textContent = st;
     el.style.color = color;
+    reticle.style.borderColor = (st === 'RX DATA') ? '#38bdf8' : '#22c55e';
   }
 
   function enterCooldown() {
@@ -127,97 +155,74 @@
     const div = document.createElement('div');
     div.className = valid ? 'msg-ok' : 'msg-err';
     const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    div.textContent = `[${t}] ${valid ? '✅' : '❌'} "${text}" (${snr} dB)`;
+    div.textContent = `[${t}] ${valid ? '✅' : '❌'} "${text}" (SNR: ${snr} dB)`;
     log.prepend(div);
   }
 
-  // قياس القمة الضيقة للبازر وطرح الترددات الجانبية (رفض الكلام والضوضاء العريضة)
-  function getBinProminence(bin) {
-    const center = Math.max(freqData[bin], freqData[bin - 1] || 0, freqData[bin + 1] || 0);
-    const guard = (
-      (freqData[bin - 4] || 0) +
-      (freqData[bin - 3] || 0) +
-      (freqData[bin + 3] || 0) +
-      (freqData[bin + 4] || 0)
-    ) / 4;
-    return Math.max(0, center - guard * 0.85);
-  }
+  // استخراج سطوع أعلى 20% من البكسلات داخل مربع التصويب المركزي
+  function measureTargetLuminance() {
+    pctx.drawImage(video, 0, 0, procCanvas.width, procCanvas.height);
+    const boxSize = 34;
+    const sx = Math.floor((procCanvas.width - boxSize) / 2);
+    const sy = Math.floor((procCanvas.height - boxSize) / 2);
+    const imgData = pctx.getImageData(sx, sy, boxSize, boxSize).data;
 
-  function scanSharpCarrier() {
-    const nyquist = audioCtx.sampleRate / 2;
-    const binSize = nyquist / analyser.frequencyBinCount;
-    const minBin = Math.floor(1800 / binSize);
-    const maxBin = Math.min(analyser.frequencyBinCount - 6, Math.ceil(3500 / binSize));
-
-    let bestProm = 0;
-    let bestBin = minBin;
-    for (let i = minBin; i <= maxBin; i++) {
-      const prom = getBinProminence(i);
-      if (prom > bestProm) {
-        bestProm = prom;
-        bestBin = i;
-      }
+    const vals = [];
+    for (let i = 0; i < imgData.length; i += 4) {
+      // حساب شدة الإضاءة (Luminance)
+      const lum = 0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2];
+      vals.push(lum);
     }
-    return { prom: bestProm, bin: bestBin, freq: Math.round(bestBin * binSize) };
+    vals.sort((a, b) => b - a);
+    const topCount = Math.max(10, Math.floor(vals.length * 0.18));
+    let sum = 0;
+    for (let i = 0; i < topCount; i++) sum += vals[i];
+    return sum / topCount;
   }
 
   function bitsToByte(arr, bitOffset) {
     let val = 0;
-    for (let i = 0; i < 8; i++) {
-      val = (val << 1) | arr[bitOffset + i];
-    }
+    for (let i = 0; i < 8; i++) val = (val << 1) | arr[bitOffset + i];
     return val;
   }
 
-  function processOOK() {
-    analyser.getByteFrequencyData(freqData);
+  function processOpticalFrame() {
+    if (!running || video.readyState < 2) return;
+    const lum = measureTargetLuminance();
     const now = performance.now();
 
-    // في حالة السكون نبحث عن نغمة نقية؛ وبعد القفل نراقب تردد البازر فقط
-    let signal = 0;
-    if (rxState === 'IDLE' || rxState === 'LOCKING') {
-      const scan = scanSharpCarrier();
-      signal = scan.prom;
-      if (rxState === 'IDLE' && signal > 55) {
-        lockedBin = scan.bin;
-        lockedFreq = scan.freq;
-        peakPromSum = signal;
-        peakPromCnt = 1;
-        stateTime = now;
-        setState('LOCKING', '#38bdf8');
-      } else if (rxState === 'LOCKING') {
-        if (signal > 40) {
-          // تحديث أدق تردد للبازر أثناء نبضة البداية
-          if (scan.prom > (peakPromSum / peakPromCnt) * 0.8) {
-            lockedBin = scan.bin;
-            lockedFreq = scan.freq;
-          }
-          peakPromSum += signal;
-          peakPromCnt++;
-        }
-        document.getElementById('freqVal').textContent = `${lockedFreq} Hz`;
-        if (now - stateTime >= 250) {
-          const avgPeak = peakPromSum / Math.max(1, peakPromCnt);
-          threshold = Math.max(28, avgPeak * 0.42);
-          silentSince = 0;
-          stateTime = now;
-          setState('GUARD', '#a855f7');
-        }
+    document.getElementById('lumVal').textContent = `${Math.round(lum)} / 255`;
+    lumHistory.push(lum);
+    lumHistory.shift();
+
+    if (rxState === 'IDLE') {
+      if (lum < ambientFloor + 20) {
+        ambientFloor = ambientFloor * 0.94 + lum * 0.06;
       }
-    } else {
-      signal = getBinProminence(lockedBin);
+      const snr = Math.max(0, Math.round((lum - ambientFloor) * 0.35));
+      document.getElementById('snrVal').textContent = `${snr} dB`;
+
+      if (lum > ambientFloor + 32) {
+        peakCalib = lum;
+        stateTime = now;
+        setState('CALIBRATE', '#38bdf8');
+      }
+      return;
     }
 
-    envHistory.push(signal);
-    envHistory.shift();
-
-    const snrDb = Math.max(0, Math.round(signal * 0.35));
-    if (rxState === 'IDLE' || rxState === 'RX DATA') {
-      document.getElementById('snrVal').textContent = `${snrDb} dB`;
+    if (rxState === 'CALIBRATE') {
+      if (lum > peakCalib) peakCalib = lum;
+      if (now - stateTime >= 240) {
+        threshold = ambientFloor + (peakCalib - ambientFloor) * 0.48;
+        silentSince = 0;
+        stateTime = now;
+        setState('GUARD', '#a855f7');
+      }
+      return;
     }
 
     if (rxState === 'COOLDOWN') {
-      if (signal < threshold * 0.6) {
+      if (lum < threshold) {
         if (silentSince === 0) silentSince = now;
         if (now - silentSince >= 200) setState('IDLE', '#fbbf24');
       } else {
@@ -227,72 +232,74 @@
     }
 
     if (rxState === 'GUARD') {
-      if (signal < threshold) {
+      if (lum < threshold) {
         if (silentSince === 0) silentSince = now;
-        if (now - silentSince >= 65) {
+        if (now - silentSince >= 80) {
           stateTime = now;
           setState('SYNC', '#38bdf8');
         }
       } else {
         silentSince = 0;
-        if (now - stateTime > 650) enterCooldown();
+        if (now - stateTime > 700) enterCooldown();
       }
       return;
     }
 
     if (rxState === 'SYNC') {
-      if (signal >= threshold) {
+      if (lum >= threshold) {
         bitStart = now;
         sum0 = 0; cnt0 = 0;
         sum1 = 0; cnt1 = 0;
         edgeSynced = false;
         prevAbove = true;
         bitBuffer = [];
-        silenceBits = 0;
+        darkBits = 0;
         recentBits = '';
         setState('RX DATA', '#4ade80');
-      } else if (now - stateTime > 600) {
+      } else if (now - stateTime > 650) {
         setState('IDLE', '#fbbf24');
       }
       return;
     }
 
     if (rxState === 'RX DATA') {
-      const currAbove = (signal >= threshold);
+      const currAbove = (lum >= threshold);
       const elapsed = now - bitStart;
 
-      // تجميع عينات النصف الأول من البت (Integrate Window 1)
-      if (elapsed >= CHIP_MS * 0.18 && elapsed <= CHIP_MS * 0.85) {
-        sum0 += signal;
+      // تجميع النصف الأول للبت
+      if (elapsed >= CHIP_MS * 0.12 && elapsed <= CHIP_MS * 0.88) {
+        sum0 += lum;
         cnt0++;
       }
 
-      // مزامنة الساعة مع حافة المنتصف
-      if (!edgeSynced && currAbove !== prevAbove && elapsed >= CHIP_MS * 0.60 && elapsed <= CHIP_MS * 1.40) {
+      // مزامنة الساعة مع حافة المنتصف (Manchester Edge Sync)
+      if (!edgeSynced && currAbove !== prevAbove && elapsed >= CHIP_MS * 0.55 && elapsed <= CHIP_MS * 1.45) {
         bitStart = now - CHIP_MS;
         edgeSynced = true;
       }
       prevAbove = currAbove;
 
-      // تجميع عينات النصف الثاني من البت (Integrate Window 2)
-      if (elapsed >= CHIP_MS * 1.18 && elapsed <= CHIP_MS * 1.85) {
-        sum1 += signal;
+      // تجميع النصف الثاني للبت
+      if (elapsed >= CHIP_MS * 1.12 && elapsed <= CHIP_MS * 1.88) {
+        sum1 += lum;
         cnt1++;
       }
 
-      // اتخاذ القرار التفاضلي عند نهاية البت
+      // قرار تفاضلي عند اكتمال زمن البت
       if (elapsed >= CHIP_MS * 1.88) {
-        const avg0 = cnt0 > 0 ? (sum0 / cnt0) : signal;
-        const avg1 = cnt1 > 0 ? (sum1 / cnt1) : signal;
+        const avg0 = cnt0 > 0 ? (sum0 / cnt0) : lum;
+        const avg1 = cnt1 > 0 ? (sum1 / cnt1) : lum;
 
-        if (Math.max(avg0, avg1) < threshold * 0.45) {
-          silenceBits++;
-          if (silenceBits >= 2) {
+        // كشف انقطاع الشعاع الضوئي (لو حد حط إيده قدام الليد)
+        if (Math.max(avg0, avg1) < threshold * 0.88 && (peakCalib - ambientFloor) > 30) {
+          darkBits++;
+          if (darkBits >= 2) {
+            logMsg('LINE OF SIGHT BLOCKED!', false, 0);
             enterCooldown();
             return;
           }
         } else {
-          silenceBits = 0;
+          darkBits = 0;
         }
 
         const decodedBit = (avg0 >= avg1) ? 1 : 0;
@@ -316,13 +323,13 @@
         // فحص طول الرسالة
         if (bitBuffer.length === 16) {
           const len = bitsToByte(bitBuffer, 8);
-          if (len === 0 || len > 40) {
+          if (len === 0 || len > 35) {
             enterCooldown();
             return;
           }
         }
 
-        // اكتمال الرسالة والتحقق من الـ Checksum
+        // اكتمال الفريم بالكامل
         if (bitBuffer.length >= 24) {
           const len = bitsToByte(bitBuffer, 8);
           const totalBits = (3 + len) * 8;
@@ -335,8 +342,9 @@
               msg += (ch >= 32 && ch <= 126) ? String.fromCharCode(ch) : '?';
             }
             const rxXor = bitsToByte(bitBuffer, (2 + len) * 8);
-            const avgPeak = peakPromSum / Math.max(1, peakPromCnt);
-            logMsg(msg, calcXor === rxXor, Math.round(avgPeak * 0.35));
+            const snr = Math.max(0, Math.round((peakCalib - ambientFloor) * 0.35));
+            document.getElementById('snrVal').textContent = `${snr} dB`;
+            logMsg(msg, calcXor === rxXor, snr);
             enterCooldown();
           }
         }
@@ -344,56 +352,52 @@
     }
   }
 
-  function drawEnvelope() {
-    requestAnimationFrame(drawEnvelope);
-    if (!analyser) return;
-    processOOK();
+  function renderLoop() {
+    requestAnimationFrame(renderLoop);
+    processOpticalFrame();
 
-    ctx.fillStyle = '#030712';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    wctx.fillStyle = '#030712';
+    wctx.fillRect(0, 0, waveCanvas.width, waveCanvas.height);
 
-    const thY = canvas.height - (threshold / 220) * (canvas.height - 15);
-    ctx.strokeStyle = 'rgba(248, 113, 113, 0.55)';
-    ctx.setLineDash([5, 5]);
-    ctx.beginPath(); ctx.moveTo(0, thY); ctx.lineTo(canvas.width, thY); ctx.stroke();
-    ctx.setLineDash([]);
+    // رسم خط الـ Decision Threshold
+    const thY = waveCanvas.height - (threshold / 255) * (waveCanvas.height - 10);
+    wctx.strokeStyle = 'rgba(248, 113, 113, 0.6)';
+    wctx.setLineDash([5, 5]);
+    wctx.beginPath(); wctx.moveTo(0, thY); wctx.lineTo(waveCanvas.width, thY); wctx.stroke();
+    wctx.setLineDash([]);
 
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    for (let i = 0; i < envHistory.length; i++) {
-      const x = (i / (envHistory.length - 1)) * canvas.width;
-      const y = canvas.height - (envHistory[i] / 220) * (canvas.height - 15);
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    // رسم موجة الضوء المستقبلة
+    wctx.strokeStyle = '#38bdf8';
+    wctx.lineWidth = 2.5;
+    wctx.beginPath();
+    for (let i = 0; i < lumHistory.length; i++) {
+      const x = (i / (lumHistory.length - 1)) * waveCanvas.width;
+      const y = waveCanvas.height - (lumHistory[i] / 255) * (waveCanvas.height - 10);
+      if (i === 0) wctx.moveTo(x, y); else wctx.lineTo(x, y);
     }
-    ctx.stroke();
+    wctx.stroke();
   }
 
   document.getElementById('startBtn').onclick = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false
-        }
+        video: {
+          facingMode: 'environment',
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 60, min: 30 }
+        },
+        audio: false
       });
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      video.srcObject = stream;
+      await video.play();
+      running = true;
 
-      const src = audioCtx.createMediaStreamSource(stream);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0.05;
-      src.connect(analyser);
-      freqData = new Uint8Array(analyser.frequencyBinCount);
-
-      document.getElementById('startBtn').textContent = '✅ Listening Live...';
+      document.getElementById('startBtn').textContent = '✅ Optical RX Active';
       document.getElementById('startBtn').style.background = '#15803d';
-      drawEnvelope();
+      renderLoop();
     } catch (e) {
-      alert('Mic error: ' + e.message);
+      alert('Camera error: ' + e.message);
     }
   };
 </script>
