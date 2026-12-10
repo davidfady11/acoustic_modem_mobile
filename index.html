@@ -57,7 +57,7 @@
 </head>
 <body>
   <h1>💡 Li-Fi Optical Camera Receiver</h1>
-  <div class="sub">Background-Subtracted Optical DSP • Manchester Edge-Sync</div>
+  <div class="sub">Continuous Edge-Tracking DPLL • Background-Subtracted Li-Fi</div>
 
   <div class="toolbar">
     <button id="startBtn">📷 Start Optical Camera</button>
@@ -151,7 +151,6 @@
     log.prepend(div);
   }
 
-  // طرح خلفية البريدبورد البيضاء وقياس زيادة سطوع الليد فقط
   function measureLedDelta(now) {
     pctx.drawImage(video, 0, 0, procCanvas.width, procCanvas.height);
     const sx = Math.floor((procCanvas.width - BOX_SIZE) / 2);
@@ -182,10 +181,8 @@
       for (let c = 0; c < 3; c++) {
         const val = imgData[idx + c];
         if (val < restBuf[rIdx + c]) {
-          // تحديث فوري للقيم الأغمق (لحظة انطفاء الليد)
           restBuf[rIdx + c] = val;
         } else if (isIdleStatic) {
-          // التكيف مع إضاءة الخلفية في حالة السكون
           restBuf[rIdx + c] = restBuf[rIdx + c] * 0.85 + val * 0.15;
         } else {
           restBuf[rIdx + c] = Math.min(255, restBuf[rIdx + c] + 0.08);
@@ -231,24 +228,54 @@
     return before ? before.v : (after ? after.v : currentMid);
   }
 
-  function decodeBitAt(t0, bitIdx) {
-    const bStart = t0 + bitIdx * BIT_MS;
-    const m0 = getWindowMean(bStart + CHIP_MS * 0.08, bStart + CHIP_MS * 0.92);
-    const m1 = getWindowMean(bStart + CHIP_MS * 1.08, bStart + CHIP_MS * 1.92);
-    return { bit: (m0 >= m1) ? 1 : 0, swing: Math.abs(m0 - m1) };
+  // فك بت واحد مع تتبع حافة المنتصف (DPLL Edge Tracking) لإلغاء انحراف الساعة
+  function decodeNextBitDPLL(bitStart) {
+    const m0 = getWindowMean(bitStart + CHIP_MS * 0.10, bitStart + CHIP_MS * 0.90);
+    const m1 = getWindowMean(bitStart + CHIP_MS * 1.10, bitStart + CHIP_MS * 1.90);
+    const bit = (m0 >= m1) ? 1 : 0;
+    const swing = Math.abs(m0 - m1);
+    const localMid = (m0 + m1) * 0.5;
+
+    // البحث عن لحظة تقاطع الإشارة مع المنتصف في نافذة منتصف البت
+    let phaseError = 0;
+    if (swing >= 3.5) {
+      const searchStart = bitStart + CHIP_MS * 0.55;
+      const searchEnd = bitStart + CHIP_MS * 1.45;
+      const expectedMid = bitStart + CHIP_MS;
+      let bestDist = 999;
+
+      for (let i = 1; i < samples.length; i++) {
+        const sPrev = samples[i - 1];
+        const sCurr = samples[i];
+        if (sCurr.t < searchStart) continue;
+        if (sPrev.t > searchEnd) break;
+
+        const crossed = (bit === 1)
+          ? (sPrev.v >= localMid && sCurr.v < localMid)
+          : (sPrev.v < localMid && sCurr.v >= localMid);
+
+        if (crossed) {
+          const dv = sCurr.v - sPrev.v;
+          const frac = Math.abs(dv) > 0.01 ? (localMid - sPrev.v) / dv : 0.5;
+          const edgeT = sPrev.t + Math.max(0, Math.min(1, frac)) * (sCurr.t - sPrev.t);
+          const err = edgeT - expectedMid;
+          if (Math.abs(err) < bestDist) {
+            bestDist = Math.abs(err);
+            phaseError = err;
+          }
+        }
+      }
+    }
+
+    // تصحيح بداية البت القادم بنسبة 60% من خطأ الطور المكتشف
+    const nextBitStart = bitStart + BIT_MS + 0.6 * phaseError;
+    return { bit, swing, nextBitStart };
   }
 
-  function decodeByteAt(t0, byteIdx) {
+  function bitsToByte(arr, bitOffset) {
     let val = 0;
-    let minSwing = 999;
-    let bitsStr = '';
-    for (let i = 0; i < 8; i++) {
-      const res = decodeBitAt(t0, byteIdx * 8 + i);
-      val = (val << 1) | res.bit;
-      bitsStr += res.bit;
-      if (res.swing < minSwing) minSwing = res.swing;
-    }
-    return { val, minSwing, bitsStr };
+    for (let i = 0; i < 8; i++) val = (val << 1) | arr[bitOffset + i];
+    return val;
   }
 
   function processOpticalFrame() {
@@ -306,28 +333,39 @@
       }
     }
 
+    // 1. فحص المرشحين لاكتشاف بايت المزامنة 0xA5
     if (!lockedFrame) {
       for (let i = candidates.length - 1; i >= 0; i--) {
         const c = candidates[i];
         const age = now - c.t0;
-        if (age >= 8 * BIT_MS + 45) {
-          const offsets = [0, -12, 12, -24, 24, -36, 36];
-          let matchedT0 = null;
-          let syncBits = '';
+        if (age >= 8 * BIT_MS + 50) {
+          const offsets = [0, -14, 14, -28, 28, -42, 42];
+          let matchedState = null;
 
           for (const dt of offsets) {
-            const b0 = decodeByteAt(c.t0 + dt, 0);
-            if (b0.val === 0xA5 && b0.minSwing >= 4.0) {
-              matchedT0 = c.t0 + dt;
-              syncBits = b0.bitsStr;
+            let simStart = c.t0 + dt;
+            let val = 0;
+            let minSwing = 999;
+            const bits = [];
+
+            for (let b = 0; b < 8; b++) {
+              const res = decodeNextBitDPLL(simStart);
+              val = (val << 1) | res.bit;
+              bits.push(res.bit);
+              if (res.swing < minSwing) minSwing = res.swing;
+              simStart = res.nextBitStart;
+            }
+
+            if (val === 0xA5 && minSwing >= 4.0) {
+              matchedState = { nextBitStart: simStart, bits, expectedLen: null, peakSnr: snr };
               break;
             }
           }
 
-          if (matchedT0 !== null) {
-            lockedFrame = { t0: matchedT0, len: null, shownBytes: 1 };
+          if (matchedState !== null) {
+            lockedFrame = matchedState;
             candidates = [];
-            document.getElementById('bitsBox').textContent = syncBits;
+            document.getElementById('bitsBox').textContent = matchedState.bits.join('');
             setState('RX HEADER', '#4ade80');
             break;
           } else {
@@ -338,47 +376,54 @@
       }
     }
 
+    // 2. فك تشفير باقي الرسالة بتتبع مستمر لكل بت
     if (lockedFrame) {
-      const elapsed = now - lockedFrame.t0;
+      if (snr > lockedFrame.peakSnr) lockedFrame.peakSnr = snr;
 
-      if (lockedFrame.len === null && elapsed >= 16 * BIT_MS + 45) {
-        const b1 = decodeByteAt(lockedFrame.t0, 1);
-        if (b1.val > 0 && b1.val <= 35) {
-          lockedFrame.len = b1.val;
-          document.getElementById('bitsBox').textContent += ' ' + b1.bitsStr;
-          setState(`RX (0/${lockedFrame.len})`, '#4ade80');
-        } else {
-          lockedFrame = null;
-          setState('IDLE', '#fbbf24');
-          return;
-        }
-      }
+      while (now >= lockedFrame.nextBitStart + BIT_MS + 35) {
+        const res = decodeNextBitDPLL(lockedFrame.nextBitStart);
+        lockedFrame.bits.push(res.bit);
+        lockedFrame.nextBitStart = res.nextBitStart;
 
-      if (lockedFrame.len !== null) {
-        const completedBytes = Math.floor((elapsed - 45) / BIT_MS / 8);
-        if (completedBytes > lockedFrame.shownBytes && completedBytes <= 2 + lockedFrame.len) {
-          const bNew = decodeByteAt(lockedFrame.t0, completedBytes - 1);
-          document.getElementById('bitsBox').textContent =
-            (document.getElementById('bitsBox').textContent + ' ' + bNew.bitsStr).slice(-44);
-          lockedFrame.shownBytes = completedBytes;
-          const charsDone = Math.min(lockedFrame.len, completedBytes - 2);
-          setState(`RX (${charsDone}/${lockedFrame.len})`, '#4ade80');
-        }
+        const bitCount = lockedFrame.bits.length;
 
-        const totalBytes = 3 + lockedFrame.len;
-        if (elapsed >= totalBytes * 8 * BIT_MS + 55) {
-          let msg = '';
-          let calcXor = lockedFrame.len;
-          for (let i = 0; i < lockedFrame.len; i++) {
-            const chByte = decodeByteAt(lockedFrame.t0, 2 + i);
-            calcXor ^= chByte.val;
-            msg += (chByte.val >= 32 && chByte.val <= 126) ? String.fromCharCode(chByte.val) : '?';
+        // فحص بايت الطول عند اكتمال 16 بت
+        if (bitCount === 16) {
+          const len = bitsToByte(lockedFrame.bits, 8);
+          if (len > 0 && len <= 35) {
+            lockedFrame.expectedLen = len;
+            const byteStr = lockedFrame.bits.slice(8, 16).join('');
+            document.getElementById('bitsBox').textContent += ' ' + byteStr;
+            setState(`RX (0/${len})`, '#4ade80');
+          } else {
+            lockedFrame = null;
+            setState('IDLE', '#fbbf24');
+            break;
           }
-          const rxXorByte = decodeByteAt(lockedFrame.t0, 2 + lockedFrame.len);
-          logMsg(msg, calcXor === rxXorByte.val, snr);
+        } else if (bitCount > 16 && bitCount % 8 === 0 && lockedFrame.expectedLen !== null) {
+          const byteStr = lockedFrame.bits.slice(bitCount - 8, bitCount).join('');
+          document.getElementById('bitsBox').textContent =
+            (document.getElementById('bitsBox').textContent + ' ' + byteStr).slice(-44);
+          const charsDone = Math.min(lockedFrame.expectedLen, (bitCount / 8) - 2);
+          setState(`RX (${charsDone}/${lockedFrame.expectedLen})`, '#4ade80');
+        }
+
+        // اكتمال الفريم بالكامل والتحقق من XOR Checksum
+        if (lockedFrame.expectedLen !== null && bitCount === (3 + lockedFrame.expectedLen) * 8) {
+          const len = lockedFrame.expectedLen;
+          let msg = '';
+          let calcXor = len;
+          for (let i = 0; i < len; i++) {
+            const ch = bitsToByte(lockedFrame.bits, (2 + i) * 8);
+            calcXor ^= ch;
+            msg += (ch >= 32 && ch <= 126) ? String.fromCharCode(ch) : '?';
+          }
+          const rxXor = bitsToByte(lockedFrame.bits, (2 + len) * 8);
+          logMsg(msg, calcXor === rxXor, lockedFrame.peakSnr);
 
           lockedFrame = null;
           setState('IDLE', '#fbbf24');
+          break;
         }
       }
     }
